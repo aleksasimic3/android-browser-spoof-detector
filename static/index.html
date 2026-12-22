@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android Detection Lab</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --bad: #d33; --warn: #c80; --ok: #2a8a4a; }
+  body { font: 14px/1.45 system-ui, sans-serif; max-width: 960px; margin: auto; padding: 16px; }
+  button { font: inherit; padding: 10px 14px; margin: 0 6px 6px 0; }
+  #verdict { font-size: 26px; font-weight: 700; padding: 14px; border: 3px solid; border-radius: 10px; margin: 12px 0; }
+  .BLOCK { color: var(--bad); } .REVIEW { color: var(--warn); } .PASS { color: var(--ok); }
+  .card { border: 1px solid var(--line); border-left: 6px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 6px 0; }
+  .flag.critical, .flag.high { border-left-color: var(--bad); }
+  .flag.medium, .flag.low { border-left-color: var(--warn); }
+  .pass { border-left-color: var(--ok); }
+  .card small { display: block; opacity: .75; }
+  code, pre { font: 12px ui-monospace, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+  summary { font-weight: 600; cursor: pointer; margin-top: 14px; }
+</style>
+</head>
+<body>
+<h1>Android Detection Lab</h1>
+<button id="quick">Run checks</button>
+<button id="full">Run with camera</button>
+<button id="export" disabled>Export JSON</button>
+<div id="verdict" hidden></div>
+<div id="report"></div>
+<script type="module">
+import { collect } from './collect.js';
+const $ = id => document.getElementById(id);
+let last;
+
+// textContent only: client values are attacker controlled.
+const el = (tag, text, cls) => {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+};
+function section(title, open, nodes) {
+  const d = el('details'); d.open = open;
+  d.append(el('summary', title), ...nodes);
+  return d;
+}
+function card(c) {
+  const d = el('div', undefined, `card ${c.status} ${c.severity}`);
+  const mark = { flag: '✖', pass: '✔', skip: '–' }[c.status];
+  d.append(el('b', `${mark} ${c.name}`), el('span', c.status === 'flag' ? `  [${c.severity}]` : ''),
+    el('small', c.why), el('code', c.evidence));
+  return d;
+}
+
+async function run(withCamera) {
+  $('quick').disabled = $('full').disabled = true;
+  $('verdict').hidden = false; $('verdict').className = ''; $('verdict').textContent = 'Checking…';
+  $('report').replaceChildren();
+  try {
+    const client = await collect({ withCamera });
+    const { nonce } = await (await fetch('/api/nonce')).json();
+    const res = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce, client }) });
+    const report = await res.json();
+    if (!res.ok) throw new Error(report.error);
+    last = { report, client };
+    const flags = report.checks.filter(c => c.status === 'flag');
+    const rank = ['critical', 'high', 'medium', 'low'];
+    flags.sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
+    $('verdict').className = report.verdict;
+    $('verdict').textContent = `${report.verdict} · risk ${report.score} · ${flags.length} flags` + (withCamera ? '' : ' · camera not tested');
+    const groups = [...new Set(report.checks.map(c => c.group))].map(g => {
+      const list = report.checks.filter(c => c.group === g);
+      return section(`${g}: ${list.filter(c => c.status === 'flag').length} flagged of ${list.length}`, false, list.map(card));
+    });
+    const dump = o => [el('pre', JSON.stringify(o, null, 2))];
+    $('report').replaceChildren(
+      section(`Detected problems (${flags.length})`, true, flags.length ? flags.map(card) : [el('p', 'Nothing flagged.')]),
+      ...groups,
+      section('User-Agent', true, [el('pre', client.navigator.userAgent)]),
+      section('HTTP headers seen by server', false, dump(report.headers)),
+      section('All raw signals', false, dump(client)));
+    $('export').disabled = false;
+  } catch (e) {
+    $('verdict').className = 'BLOCK'; $('verdict').textContent = `Check failed: ${e.message}`;
+  } finally {
+    $('quick').disabled = $('full').disabled = false;
+  }
+}
+$('quick').onclick = () => run(false);
+$('full').onclick = () => run(true);
+$('export').onclick = () => {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(last, null, 2)], { type: 'application/json' }));
+  a.download = 'device-report.json'; a.click();
+};
+</script>
+</body>
+</html>
